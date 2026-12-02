@@ -1,0 +1,187 @@
+package com.inkly.data
+
+import android.content.Context
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class NoteRepository(private val context: Context, private val db: AppDatabase) {
+
+    private val notesDir: File = File(context.filesDir, "notes").apply { mkdirs() }
+    private val attachDir: File = File(context.filesDir, "attachments").apply { mkdirs() }
+
+    fun notesRoot(): File = notesDir
+    fun attachmentsRoot(): File = attachDir
+
+    val dao get() = db.noteDao()
+    val folderDao get() = db.folderDao()
+
+    suspend fun sync() = withContext(Dispatchers.IO) {
+        runCatching {
+            val files = notesDir.walkTopDown()
+                .filter { it.isFile && it.name.endsWith(".md", ignoreCase = true) }
+                .toList()
+            val items = files.mapNotNull { f ->
+                runCatching {
+                    val rel = f.relativeTo(notesDir).invariantSeparatorsPath
+                    val (meta, body) = Frontmatter.parse(f.readText())
+                    val title = meta.title.ifBlank { f.nameWithoutExtension }
+                    NoteIndex(
+                        path = rel,
+                        title = title,
+                        content = if (meta.encrypted) "" else body,
+                        tags = meta.tags.joinToString(","),
+                        folder = rel.substringBeforeLast('/', ""),
+                        favorite = meta.favorite,
+                        encrypted = meta.encrypted,
+                        createdAt = if (meta.created > 0) meta.created else f.lastModified(),
+                        updatedAt = if (meta.updated > 0) meta.updated else f.lastModified()
+                    )
+                }.getOrNull()
+            }
+            val dirs = notesDir.walkTopDown()
+                .filter { it.isDirectory && it != notesDir }
+                .map { it.relativeTo(notesDir).invariantSeparatorsPath }
+                .toList()
+            dao.deleteAll()
+            dao.insertAll(items)
+            folderDao.deleteAll()
+            folderDao.insertAll(dirs.map { Folder(it) })
+            Log.d("Inkly", "sync ${items.size} notes, ${dirs.size} folders")
+        }
+    }
+
+    fun readBody(note: NoteIndex): String {
+        val f = File(notesDir, note.path)
+        if (!f.exists()) return ""
+        val (_, body) = Frontmatter.parse(f.readText())
+        return body
+    }
+
+    suspend fun create(title: String, folder: String = ""): NoteIndex = withContext(Dispatchers.IO) {
+        val dir = if (folder.isBlank()) notesDir else File(notesDir, folder).apply { mkdirs() }
+        val base = sanitize(title.ifBlank { "未命名" })
+        var file = File(dir, "$base.md")
+        var n = 2
+        while (file.exists()) {
+            file = File(dir, "$base ($n).md")
+            n++
+        }
+        val now = System.currentTimeMillis()
+        val meta = NoteMeta(title.ifBlank { "未命名" }, emptyList(), false, false, now, now)
+        file.writeText(Frontmatter.build(meta, ""))
+        val rel = file.relativeTo(notesDir).invariantSeparatorsPath
+        NoteIndex(rel, meta.title, "", "", folder, false, false, now, now).also { dao.upsert(it) }
+    }
+
+    suspend fun createFolder(name: String): String = withContext(Dispatchers.IO) {
+        val cleaned = name.trim().trim('/')
+        val rel = if (cleaned.isBlank()) "" else cleaned
+        if (rel.isNotBlank()) {
+            File(notesDir, rel).mkdirs()
+            folderDao.insertAll(listOf(Folder(rel)))
+        }
+        rel
+    }
+
+    suspend fun moveToFolder(note: NoteIndex, folder: String) = withContext(Dispatchers.IO) {
+        val src = File(notesDir, note.path)
+        val destDir = if (folder.isBlank()) notesDir else File(notesDir, folder).apply { mkdirs() }
+        var dest = File(destDir, src.name)
+        var n = 2
+        while (dest.exists() && dest.absolutePath != src.absolutePath) {
+            dest = File(destDir, "${src.nameWithoutExtension} ($n).md")
+            n++
+        }
+        if (src.exists() && src.absolutePath != dest.absolutePath) {
+            src.renameTo(dest)
+        }
+        if (dest.exists()) {
+            val newRel = dest.relativeTo(notesDir).invariantSeparatorsPath
+            dao.deletePath(note.path)
+            dao.upsert(note.copy(path = newRel, folder = folder))
+        }
+    }
+
+    suspend fun save(note: NoteIndex, body: String) = withContext(Dispatchers.IO) {
+        val f = File(notesDir, note.path)
+        f.parentFile?.mkdirs()
+        val now = System.currentTimeMillis()
+        val meta = NoteMeta(note.title, note.tagList, note.favorite, note.encrypted, note.createdAt, now)
+        f.writeText(Frontmatter.build(meta, body))
+        dao.upsert(note.copy(content = if (note.encrypted) "" else body, updatedAt = now))
+    }
+
+    suspend fun saveEncrypted(note: NoteIndex, cipherText: String) = withContext(Dispatchers.IO) {
+        val f = File(notesDir, note.path)
+        f.parentFile?.mkdirs()
+        val now = System.currentTimeMillis()
+        val meta = NoteMeta(note.title, note.tagList, note.favorite, true, note.createdAt, now)
+        f.writeText(Frontmatter.build(meta, cipherText))
+        dao.upsert(note.copy(content = "", encrypted = true, updatedAt = now))
+    }
+
+    suspend fun toggleFavorite(note: NoteIndex) = withContext(Dispatchers.IO) {
+        val body = readBody(note)
+        val now = System.currentTimeMillis()
+        val meta = NoteMeta(note.title, note.tagList, !note.favorite, note.encrypted, note.createdAt, now)
+        File(notesDir, note.path).writeText(Frontmatter.build(meta, body))
+        dao.upsert(note.copy(favorite = !note.favorite, updatedAt = now))
+    }
+
+    suspend fun delete(note: NoteIndex) = withContext(Dispatchers.IO) {
+        File(notesDir, note.path).delete()
+        dao.deletePath(note.path)
+    }
+
+    suspend fun setTags(note: NoteIndex, tags: List<String>) = withContext(Dispatchers.IO) {
+        val body = readBody(note)
+        val now = System.currentTimeMillis()
+        File(notesDir, note.path).writeText(Frontmatter.build(NoteMeta(note.title, tags, note.favorite, note.encrypted, note.createdAt, now), body))
+        dao.upsert(note.copy(tags = tags.joinToString(","), updatedAt = now))
+    }
+
+    suspend fun setTitle(note: NoteIndex, newTitle: String) = withContext(Dispatchers.IO) {
+        val body = readBody(note)
+        val now = System.currentTimeMillis()
+        val oldFile = File(notesDir, note.path)
+        val dir = oldFile.parentFile ?: notesDir
+        val base = sanitize(newTitle.ifBlank { "未命名" })
+        var target = File(dir, "$base.md")
+        var n = 2
+        while (target.exists() && target != oldFile) {
+            target = File(dir, "$base ($n).md"); n++
+        }
+        oldFile.writeText(Frontmatter.build(NoteMeta(newTitle, note.tagList, note.favorite, note.encrypted, note.createdAt, now), body))
+        if (target != oldFile) oldFile.renameTo(target)
+        val newRel = target.relativeTo(notesDir).invariantSeparatorsPath
+        dao.deletePath(note.path)
+        dao.upsert(note.copy(path = newRel, title = newTitle, updatedAt = now))
+    }
+
+    suspend fun backlinks(note: NoteIndex): List<NoteIndex> = withContext(Dispatchers.IO) {
+        runCatching { dao.findByContent("%[[${note.title}]]%", note.path) }.getOrDefault(emptyList())
+    }
+
+    suspend fun importSharedText(text: String): NoteIndex = withContext(Dispatchers.IO) {
+        val firstLine = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        val title = firstLine.ifBlank { "剪藏" }.take(40)
+        create(title, "").also { note ->
+            save(note, text)
+        }
+    }
+
+    fun exportAllToDownloads(): File? {
+        return runCatching {
+            val dest = File(context.getExternalFilesDir(null), "export-notes").apply { mkdirs() }
+            notesDir.copyRecursively(dest, overwrite = true)
+            dest
+        }.getOrNull()
+    }
+
+    private fun sanitize(name: String): String {
+        val cleaned = name.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().trim('.')
+        return cleaned.ifBlank { "未命名" }.take(80)
+    }
+}
