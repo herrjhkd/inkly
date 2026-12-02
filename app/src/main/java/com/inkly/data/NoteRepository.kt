@@ -40,7 +40,8 @@ class NoteRepository(private val context: Context, private val db: AppDatabase) 
                         favorite = meta.favorite,
                         encrypted = meta.encrypted,
                         createdAt = if (meta.created > 0) meta.created else f.lastModified(),
-                        updatedAt = if (meta.updated > 0) meta.updated else f.lastModified()
+                        updatedAt = if (meta.updated > 0) meta.updated else f.lastModified(),
+                        properties = extractProps(body)
                     )
                 }.getOrNull()
             }
@@ -64,7 +65,7 @@ class NoteRepository(private val context: Context, private val db: AppDatabase) 
         return body
     }
 
-    suspend fun create(title: String, folder: String = ""): NoteIndex = withContext(Dispatchers.IO) {
+    suspend fun create(title: String, folder: String = "", bodyTemplate: String = ""): NoteIndex = withContext(Dispatchers.IO) {
         val dir = if (folder.isBlank()) notesDir else File(notesDir, folder).apply { mkdirs() }
         val base = sanitize(title.ifBlank { "未命名" })
         var file = File(dir, "$base.md")
@@ -75,9 +76,30 @@ class NoteRepository(private val context: Context, private val db: AppDatabase) 
         }
         val now = System.currentTimeMillis()
         val meta = NoteMeta(title.ifBlank { "未命名" }, emptyList(), false, false, now, now)
-        file.writeText(Frontmatter.build(meta, ""))
+        file.writeText(Frontmatter.build(meta, bodyTemplate))
         val rel = file.relativeTo(notesDir).invariantSeparatorsPath
-        NoteIndex(rel, meta.title, "", "", folder, false, false, now, now).also { dao.upsert(it) }
+        NoteIndex(rel, meta.title, bodyTemplate, "", folder, false, false, now, now, extractProps(bodyTemplate)).also { dao.upsert(it) }
+    }
+
+    suspend fun appendJournal(dateKey: String, text: String) = withContext(Dispatchers.IO) {
+        val note = createJournal(dateKey)
+        val body = readBody(note)
+        save(note, body.trimEnd() + "\n- " + text.trim() + "\n")
+    }
+
+    suspend fun createJournal(dateKey: String): NoteIndex = withContext(Dispatchers.IO) {
+        val rel = "journal/$dateKey.md"
+        val f = File(notesDir, rel)
+        if (f.exists()) {
+            dao.get(rel)?.let { return@withContext it }
+            sync()
+            return@withContext dao.get(rel) ?: NoteIndex(rel, dateKey, "", "", "journal", false, false, System.currentTimeMillis(), System.currentTimeMillis())
+        }
+        f.parentFile?.mkdirs()
+        val now = System.currentTimeMillis()
+        val body = "# $dateKey\n\n## 今天\n\n## 记录\n\n## 待办\n- [ ] \n"
+        f.writeText(Frontmatter.build(NoteMeta(dateKey, listOf("日记"), false, false, now, now), body))
+        NoteIndex(rel, dateKey, body, "日记", "journal", false, false, now, now, extractProps(body)).also { dao.upsert(it) }
     }
 
     suspend fun createFolder(name: String): String = withContext(Dispatchers.IO) {
@@ -115,7 +137,7 @@ class NoteRepository(private val context: Context, private val db: AppDatabase) 
         val now = System.currentTimeMillis()
         val meta = NoteMeta(note.title, note.tagList, note.favorite, note.encrypted, note.createdAt, now)
         f.writeText(Frontmatter.build(meta, body))
-        dao.upsert(note.copy(content = if (note.encrypted) "" else body, updatedAt = now))
+        dao.upsert(note.copy(content = if (note.encrypted) "" else body, updatedAt = now, properties = if (note.encrypted) "" else extractProps(body)))
     }
 
     suspend fun saveEncrypted(note: NoteIndex, cipherText: String) = withContext(Dispatchers.IO) {
@@ -217,6 +239,12 @@ class NoteRepository(private val context: Context, private val db: AppDatabase) 
             dest
         }.getOrNull()
     }
+
+    private fun extractProps(body: String): String =
+        Regex("(?m)^([A-Za-z\\u4e00-\\u9fa5][A-Za-z0-9\\u4e00-\\u9fa5_]*)\\s*::\\s*(.+)$")
+            .findAll(body)
+            .map { "${it.groupValues[1]}=${it.groupValues[2].trim()}" }
+            .joinToString(";")
 
     private fun sanitize(name: String): String {
         val cleaned = name.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().trim('.')

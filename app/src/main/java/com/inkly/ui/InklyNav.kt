@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -11,10 +13,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Divider
 import androidx.compose.material3.Icon
@@ -46,6 +50,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.inkly.ui.screens.EditorScreen
+import com.inkly.ui.screens.JournalScreen
 import com.inkly.ui.screens.NotesScreen
 import com.inkly.ui.screens.SearchScreen
 import com.inkly.ui.screens.SettingsScreen
@@ -65,6 +70,7 @@ fun InklyNav(vm: AppViewModel) {
     val favOnly by vm.favoriteOnly.collectAsState()
     val tagSel by vm.tagFilter.collectAsState()
     var showNewFolder by remember { mutableStateOf(false) }
+    var showCommands by remember { mutableStateOf(false) }
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route ?: "notes"
 
@@ -121,6 +127,11 @@ fun InklyNav(vm: AppViewModel) {
                             selected = false,
                             onClick = { showNewFolder = true }
                         )
+                        NavigationDrawerItem(
+                            label = { Text("命令面板") },
+                            selected = false,
+                            onClick = { showCommands = true; scope.launch { drawer.close() } }
+                        )
                     }
                     if (tags.isNotEmpty()) {
                         Spacer(Modifier.height(10.dp))
@@ -160,6 +171,12 @@ fun InklyNav(vm: AppViewModel) {
                             label = { Text("笔记") }
                         )
                         NavigationBarItem(
+                            selected = route == "journal",
+                            onClick = { nav.navigate("journal") { popUpTo("notes") { saveState = true }; launchSingleTop = true; restoreState = true } },
+                            icon = { Icon(Icons.Default.CalendarToday, contentDescription = "日记") },
+                            label = { Text("日记") }
+                        )
+                        NavigationBarItem(
                             selected = route == "search",
                             onClick = { nav.navigate("search") { popUpTo("notes") { saveState = true }; launchSingleTop = true; restoreState = true } },
                             icon = { Icon(Icons.Default.Search, contentDescription = "搜索") },
@@ -180,13 +197,16 @@ fun InklyNav(vm: AppViewModel) {
                     NotesScreen(
                         vm = vm,
                         onOpen = { openNote(it.path) },
-                        onNew = { title ->
+                        onNew = { title, body ->
                             scope.launch {
-                                val n = vm.createNote(title)
+                                val n = vm.createNote(title, vm.folderFilter.value, body)
                                 openNote(n.path)
                             }
                         }
                     )
+                }
+                composable("journal") {
+                    JournalScreen(vm = vm, onOpen = { openNote(it.path) })
                 }
                 composable("search") {
                     SearchScreen(vm = vm, onOpen = { openNote(it.path) })
@@ -231,6 +251,42 @@ fun InklyNav(vm: AppViewModel) {
                 }) { Text("创建") }
             },
             dismissButton = { TextButton(onClick = { showNewFolder = false }) { Text("取消") } }
+        )
+    }
+
+    if (showCommands) {
+        var cq by remember { mutableStateOf("") }
+        val commands = listOf<Pair<String, () -> Unit>>(
+            "打开日记" to { nav.navigate("journal") { launchSingleTop = true } },
+            "搜索笔记" to { nav.navigate("search") { launchSingleTop = true } },
+            "打开设置" to { nav.navigate("settings") { launchSingleTop = true } },
+            "切换深色 / 浅色" to { vm.setThemeMode(if (vm.themeMode.value == 2) 1 else 2) },
+            "重建索引" to { vm.sync() },
+            "导出全部笔记" to { vm.exportAll() }
+        )
+        AlertDialog(
+            onDismissRequest = { showCommands = false },
+            title = { Text("命令面板") },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp)) {
+                    OutlinedTextField(
+                        value = cq, onValueChange = { cq = it },
+                        placeholder = { Text("输入命令") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    commands.filter { it.first.contains(cq) }.forEach { (label, action) ->
+                        Text(
+                            label,
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable { action(); showCommands = false }
+                                .padding(vertical = 12.dp),
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showCommands = false }) { Text("关闭") } }
         )
     }
 

@@ -13,7 +13,8 @@ data class NoteIndex(
     val favorite: Boolean,
     val encrypted: Boolean,
     val createdAt: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val properties: String = ""
 ) {
     val tagList: List<String>
         get() = tags.split(",").map { it.trim() }.filter { it.isNotEmpty() }

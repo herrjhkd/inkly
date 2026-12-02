@@ -101,6 +101,7 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
     var backlinks by remember { mutableStateOf<List<NoteIndex>>(emptyList()) }
     var showBacklinks by remember { mutableStateOf(false) }
     var createLinkTitle by remember { mutableStateOf<String?>(null) }
+    var previewLink by remember { mutableStateOf<NoteIndex?>(null) }
     val undoStack = remember(path) { mutableStateListOf<TextFieldValue>() }
     val redoStack = remember(path) { mutableStateListOf<TextFieldValue>() }
     var pendingSpeech by remember { mutableStateOf<String?>(null) }
@@ -386,8 +387,7 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
                 MarkdownPreview(body.text, Modifier.fillMaxWidth(), onOpenNote = { linkTitle ->
                     val target = vm.allNotes.value.firstOrNull { it.title == linkTitle }
                     if (target != null) {
-                        saveAndExit()
-                        onOpenNote(target.path)
+                        previewLink = target
                     } else {
                         createLinkTitle = linkTitle
                     }
@@ -592,6 +592,30 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
             }
         )
     }
+    previewLink?.let { target ->
+        AlertDialog(
+            onDismissRequest = { previewLink = null },
+            title = { Text(target.title) },
+            text = {
+                Column {
+                    Text(
+                        target.content.take(220).ifBlank { "（空笔记）" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    previewLink = null
+                    saveAndExit()
+                    onOpenNote(target.path)
+                }) { Text("打开") }
+            },
+            dismissButton = { TextButton(onClick = { previewLink = null }) { Text("关闭") } }
+        )
+    }
+
     createLinkTitle?.let { t ->
         AlertDialog(
             onDismissRequest = { createLinkTitle = null },

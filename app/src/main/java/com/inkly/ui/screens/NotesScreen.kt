@@ -25,6 +25,9 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.inkly.data.NoteIndex
 import com.inkly.ui.AppViewModel
+import com.inkly.ui.Templates
 import com.inkly.ui.theme.Amber
 import com.inkly.ui.theme.InkBlue
 import com.inkly.ui.theme.Muted
@@ -57,11 +61,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NotesScreen(
     vm: AppViewModel,
     onOpen: (NoteIndex) -> Unit,
-    onNew: (String) -> Unit
+    onNew: (String, String) -> Unit
 ) {
     val notes by vm.notes.collectAsState()
     val folder by vm.folderFilter.collectAsState()
@@ -158,15 +163,33 @@ fun NotesScreen(
 
     if (showNew) {
         var title by remember { mutableStateOf("") }
+        var tpl by remember { mutableStateOf(0) }
         AlertDialog(
             onDismissRequest = { showNew = false },
             title = { Text("新建笔记") },
             text = {
-                OutlinedBox(title, { title = it }, "标题")
+                Column {
+                    OutlinedBox(title, { title = it }, "标题")
+                    Spacer(Modifier.height(10.dp))
+                    Text("模板", style = MaterialTheme.typography.labelMedium, color = Muted)
+                    androidx.compose.foundation.layout.FlowRow {
+                        Templates.list.forEachIndexed { i, t ->
+                            FilterChip(
+                                selected = tpl == i,
+                                onClick = { tpl = i },
+                                label = { Text(t.name) },
+                                modifier = Modifier.padding(end = 6.dp, top = 4.dp)
+                            )
+                        }
+                    }
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (title.isNotBlank()) { onNew(title.trim()); showNew = false }
+                    if (title.isNotBlank()) {
+                        onNew(title.trim(), Templates.list[tpl].body)
+                        showNew = false
+                    }
                 }) { Text("创建") }
             },
             dismissButton = { TextButton(onClick = { showNew = false }) { Text("取消") } }

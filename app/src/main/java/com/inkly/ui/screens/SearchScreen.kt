@@ -33,8 +33,11 @@ import com.inkly.ui.theme.Muted
 fun SearchScreen(vm: AppViewModel, onOpen: (NoteIndex) -> Unit) {
     val all by vm.allNotes.collectAsState()
     var q by remember { mutableStateOf("") }
-    val results = if (q.isBlank()) emptyList() else all.filter {
-        it.title.contains(q, true) || it.content.contains(q, true)
+    var propFilter by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val allProps = all.flatMap { it.properties.split(";") }.filter { it.isNotBlank() }.distinct().sorted()
+    val results = if (q.isBlank()) emptyList() else all.filter { n ->
+        (n.title.contains(q, true) || n.content.contains(q, true)) &&
+            (propFilter.isEmpty() || propFilter.all { p -> n.properties.split(";").contains(p) })
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -57,6 +60,20 @@ fun SearchScreen(vm: AppViewModel, onOpen: (NoteIndex) -> Unit) {
                 Text("输入关键词开始搜索", color = Muted)
             }
         } else {
+            if (allProps.isNotEmpty()) {
+                androidx.compose.foundation.lazy.LazyRow(
+                    androidx.compose.ui.Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                ) {
+                    items(allProps) { p ->
+                        androidx.compose.material3.FilterChip(
+                            selected = p in propFilter,
+                            onClick = { propFilter = if (p in propFilter) propFilter - p else propFilter + p },
+                            label = { Text(p) }
+                        )
+                    }
+                }
+            }
             Text(
                 "找到 ${results.size} 篇",
                 style = MaterialTheme.typography.labelMedium,

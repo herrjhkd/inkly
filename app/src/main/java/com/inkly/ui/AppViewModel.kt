@@ -66,9 +66,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun noteByPath(path: String): NoteIndex? = allNotes.value.firstOrNull { it.path == path }
 
-    suspend fun createNote(title: String, folder: String = folderFilter.value): NoteIndex = repo.create(title, folder)
+    suspend fun createNote(title: String, folder: String = folderFilter.value, body: String = ""): NoteIndex = repo.create(title, folder, body)
+
+    fun appendToJournal(dateKey: String, text: String) = viewModelScope.launch { repo.appendJournal(dateKey, text) }
 
     suspend fun createFolder(name: String): String = repo.createFolder(name)
+
+    suspend fun ensureJournal(dateKey: String): NoteIndex = repo.createJournal(dateKey)
 
     suspend fun loadBody(note: NoteIndex): String = repo.readBody(note)
 
