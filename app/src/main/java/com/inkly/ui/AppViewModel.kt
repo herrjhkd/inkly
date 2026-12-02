@@ -66,7 +66,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun noteByPath(path: String): NoteIndex? = allNotes.value.firstOrNull { it.path == path }
 
-    suspend fun createNote(title: String, folder: String = folderFilter.value, body: String = ""): NoteIndex = repo.create(title, folder, body)
+    suspend fun createNote(title: String, folder: String = folderFilter.value, body: String = ""): NoteIndex {
+        val now = java.time.LocalDate.now()
+        val filled = body
+            .replace("{{date}}", now.toString())
+            .replace("{{time}}", java.time.LocalTime.now().toString().take(5))
+            .replace("{{title}}", title)
+        return repo.create(title, folder, filled)
+    }
 
     fun appendToJournal(dateKey: String, text: String) = viewModelScope.launch { repo.appendJournal(dateKey, text) }
 
@@ -111,6 +118,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun importShared(text: String) = viewModelScope.launch { repo.importSharedText(text) }
 
     fun exportAll() = viewModelScope.launch { repo.exportAllToDownloads() }
+
+    suspend fun orphanAttachments(): List<String> = repo.orphanAttachments()
+
+    fun deleteAttachment(name: String) = viewModelScope.launch { repo.deleteAttachment(name) }
+
+    suspend fun exportHtml(title: String, markdown: String) = repo.exportHtml(title, markdown)
 
     fun renameTag(old: String, new: String) = viewModelScope.launch {
         allNotes.value.filter { it.tagList.contains(old) }.forEach { n ->

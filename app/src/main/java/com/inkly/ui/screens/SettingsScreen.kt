@@ -59,6 +59,8 @@ fun SettingsScreen(vm: AppViewModel) {
     val scope = rememberCoroutineScope()
     var trash by remember { mutableStateOf<List<NoteRepository.TrashItem>>(emptyList()) }
     var showTrash by remember { mutableStateOf(false) }
+    var orphans by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showOrphans by remember { mutableStateOf(false) }
     var tagNew by remember { mutableStateOf("") }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -149,6 +151,9 @@ fun SettingsScreen(vm: AppViewModel) {
             Column(Modifier.padding(6.dp)) {
                 TextButton(onClick = { vm.sync() }) { Text("重建索引") }
                 TextButton(onClick = { vm.exportAll() }) { Text("导出全部笔记到外部目录") }
+                TextButton(onClick = { scope.launch { orphans = vm.orphanAttachments(); showOrphans = true } }) {
+                    Text("附件清理")
+                }
                 TextButton(onClick = { scope.launch { trash = vm.trashList(); showTrash = true } }) {
                     Text("回收站" + if (trash.isNotEmpty()) "（${trash.size}）" else "")
                 }
@@ -202,6 +207,31 @@ fun SettingsScreen(vm: AppViewModel) {
                 }) { Text("保存") }
             },
             dismissButton = { TextButton(onClick = { showPwd = false }) { Text("取消") } }
+        )
+    }
+
+    if (showOrphans) {
+        AlertDialog(
+            onDismissRequest = { showOrphans = false },
+            title = { Text("未引用的附件（${orphans.size}）") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (orphans.isEmpty()) {
+                        Text("没有多余的附件", color = Muted)
+                    } else {
+                        orphans.forEach { name ->
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                Text(name, modifier = Modifier.weight(1f), maxLines = 1)
+                                TextButton(onClick = {
+                                    vm.deleteAttachment(name)
+                                    orphans = orphans - name
+                                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showOrphans = false }) { Text("关闭") } }
         )
     }
 

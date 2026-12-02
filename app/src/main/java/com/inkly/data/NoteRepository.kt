@@ -232,6 +232,50 @@ class NoteRepository(private val context: Context, private val db: AppDatabase) 
         }
     }
 
+    suspend fun orphanAttachments(): List<String> = withContext(Dispatchers.IO) {
+        val used = mutableSetOf<String>()
+        dao.observeAll()
+        val notes = runCatching { dao.findByContent("%attachments/%", "") }.getOrDefault(emptyList())
+        Regex("""attachments/([^)\s]+)""").findAll(notes.joinToString("\n") { it.content }).forEach {
+            used.add(it.groupValues[1])
+        }
+        attachDir.listFiles()?.filter { it.isFile && it.name !in used }?.map { it.name }?.sorted() ?: emptyList()
+    }
+
+    suspend fun deleteAttachment(name: String) = withContext(Dispatchers.IO) {
+        File(attachDir, name).delete()
+    }
+
+    suspend fun exportHtml(title: String, markdown: String): File = withContext(Dispatchers.IO) {
+        val html = buildHtml(title, markdown)
+        val dir = File(context.getExternalFilesDir(null), "export").apply { mkdirs() }
+        val f = File(dir, sanitize(title) + ".html")
+        f.writeText(html)
+        f
+    }
+
+    private fun markdownToHtml(markdown: String): String = runCatching {
+        val parser = org.commonmark.parser.Parser.builder().build()
+        val renderer = org.commonmark.renderer.html.HtmlRenderer.builder().build()
+        renderer.render(parser.parse(markdown))
+    }.getOrDefault(markdown)
+
+    private fun buildHtml(title: String, markdown: String): String {
+        val body = markdownToHtml(markdown)
+        return """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>$title</title>
+<style>
+body{font-family:-apple-system,"Noto Sans SC",sans-serif;max-width:720px;margin:0 auto;padding:24px;line-height:1.7;color:#1f2328;background:#fafaf8}
+h1,h2,h3{color:#3b5bdb}
+code{background:#f2f0eb;padding:2px 5px;border-radius:4px;font-family:monospace}
+pre{background:#f2f0eb;padding:12px;border-radius:8px;overflow:auto}
+blockquote{border-left:3px solid #3b5bdb;margin:0;padding-left:14px;color:#666}
+img{max-width:100%}
+table{border-collapse:collapse}td,th{border:1px solid #ddd;padding:6px 10px}
+</style></head><body>$body</body></html>"""
+    }
+
     fun exportAllToDownloads(): File? {
         return runCatching {
             val dest = File(context.getExternalFilesDir(null), "export-notes").apply { mkdirs() }

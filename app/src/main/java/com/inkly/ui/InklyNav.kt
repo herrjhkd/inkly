@@ -50,6 +50,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.inkly.ui.screens.EditorScreen
+import com.inkly.ui.screens.GraphScreen
 import com.inkly.ui.screens.JournalScreen
 import com.inkly.ui.screens.NotesScreen
 import com.inkly.ui.screens.SearchScreen
@@ -128,6 +129,11 @@ fun InklyNav(vm: AppViewModel) {
                             onClick = { showNewFolder = true }
                         )
                         NavigationDrawerItem(
+                            label = { Text("知识图谱") },
+                            selected = false,
+                            onClick = { scope.launch { drawer.close() }; nav.navigate("graph") { launchSingleTop = true } }
+                        )
+                        NavigationDrawerItem(
                             label = { Text("命令面板") },
                             selected = false,
                             onClick = { showCommands = true; scope.launch { drawer.close() } }
@@ -204,6 +210,9 @@ fun InklyNav(vm: AppViewModel) {
                             }
                         }
                     )
+                }
+                composable("graph") {
+                    GraphScreen(vm = vm, onOpen = { openNote(it.path) }, onBack = { nav.popBackStack() })
                 }
                 composable("journal") {
                     JournalScreen(vm = vm, onOpen = { openNote(it.path) })

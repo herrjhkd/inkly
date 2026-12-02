@@ -76,7 +76,10 @@ import androidx.core.content.ContextCompat
 import com.inkly.InklyApp
 import com.inkly.data.NoteIndex
 import com.inkly.ui.AppViewModel
+import com.inkly.ui.components.Heading
 import com.inkly.ui.components.MarkdownPreview
+import com.inkly.ui.components.MarkdownStyler
+import com.inkly.ui.components.extractHeadings
 import com.inkly.ui.components.extractAttachmentImages
 import com.inkly.ui.components.extractEmbeds
 import com.inkly.ui.components.extractWikiLinks
@@ -283,6 +286,16 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
     BackHandler { saveAndExit() }
 
     val knownTitles = remember(all) { all.map { it.title }.toSet() }
+    val scheme = MaterialTheme.colorScheme
+    val styler = remember(scheme) {
+        MarkdownStyler(
+            headingColor = scheme.primary,
+            codeBg = scheme.surfaceVariant,
+            linkColor = scheme.primary,
+            muted = scheme.onSurfaceVariant
+        )
+    }
+    var showOutline by remember { mutableStateOf(false) }
     val embedNotes = remember(body.text, all) {
         extractEmbeds(body.text).mapNotNull { t -> all.firstOrNull { it.title == t } }
     }
@@ -335,6 +348,10 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
                     body = TextFieldValue(t.substring(0, cursor) + "[[" + t.substring(cursor), TextRange(cursor + 2))
                     completion = Completion("", cursor, false)
                 })
+                DropdownMenuItem(text = { Text("大纲") }, onClick = {
+                    menuOpen = false
+                    showOutline = true
+                })
                 DropdownMenuItem(text = { Text("插入图片") }, onClick = {
                     menuOpen = false
                     imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -343,6 +360,21 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
                     menuOpen = false
                     moveTarget = note?.folder ?: ""
                     showMove = true
+                })
+                DropdownMenuItem(text = { Text("导出 HTML") }, onClick = {
+                    menuOpen = false
+                    scope.launch {
+                        runCatching {
+                            val f = vm.exportHtml(title.ifBlank { "未命名" }, body.text)
+                            val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                type = "text/html"
+                                putExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri.fromFile(f))
+                                putExtra(android.content.Intent.EXTRA_TEXT, f.readText())
+                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            ctx.startActivity(android.content.Intent.createChooser(share, "导出 HTML"))
+                        }
+                    }
                 })
                 DropdownMenuItem(text = { Text("出链与反链") }, onClick = {
                     menuOpen = false
@@ -526,12 +558,41 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
                 },
                 modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
                 textStyle = TextStyle(fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface, lineHeight = 25.sp),
+                visualTransformation = styler,
                 decorationBox = { inner ->
                     if (body.text.isEmpty()) Text("开始写点什么… 支持 Markdown", color = Muted, fontSize = 16.sp)
                     inner()
                 }
             )
         }
+    }
+
+    if (showOutline) {
+        val headings = extractHeadings(body.text)
+        AlertDialog(
+            onDismissRequest = { showOutline = false },
+            title = { Text("大纲（${headings.size}）") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (headings.isEmpty()) {
+                        Text("正文里还没有 # 标题", color = Muted)
+                    }
+                    headings.forEach { h ->
+                        Text(
+                            h.title,
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable {
+                                    body = body.copy(selection = TextRange(h.offset))
+                                    showOutline = false
+                                }
+                                .padding(start = ((h.level - 1) * 12).dp, top = 6.dp, bottom = 6.dp),
+                            color = if (h.level == 1) InkBlue else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showOutline = false }) { Text("关闭") } }
+        )
     }
 
     if (showTags) {

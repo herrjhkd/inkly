@@ -1,5 +1,6 @@
 package com.inkly.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -60,6 +61,10 @@ fun JournalScreen(
     }
 
     val entries = all.filter { it.folder == "journal" && it.updatedAt > 0 }
+        .sortedByDescending { it.updatedAt }
+    val dayStart = date.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+    val dayEnd = dayStart + 86_400_000
+    val dayNotes = all.filter { it.folder != "journal" && it.updatedAt in dayStart until dayEnd }
         .sortedByDescending { it.updatedAt }
 
     Box(Modifier.fillMaxSize()) {
@@ -123,6 +128,16 @@ fun JournalScreen(
                     Text("正在创建今天的日记…", color = Muted)
                 }
                 Spacer(Modifier.height(20.dp))
+                if (dayNotes.isNotEmpty()) {
+                    Text("当天记录（${dayNotes.size}）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    dayNotes.forEach { n ->
+                        Text(
+                            "· ${n.title}",
+                            modifier = Modifier.fillMaxWidth().clickable { onOpen(n) }.padding(vertical = 6.dp),
+                            color = InkBlue
+                        )
+                    }
+                }
                 if (entries.isNotEmpty()) {
                     Text("最近日记", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     entries.take(5).forEach { e ->
