@@ -1,16 +1,18 @@
 package com.inkly.ui.components
 
 import android.text.Spannable
+import android.text.Spanned
 import android.text.method.LinkMovementMethod
+import android.text.style.ForegroundColorSpan
 import android.text.style.URLSpan
 import android.view.MotionEvent
 import android.widget.TextView
-import androidx.compose.runtime.Composable
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import io.noties.markwon.Markwon
 import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
@@ -19,19 +21,25 @@ import io.noties.markwon.ext.tasklist.TaskListPlugin
 import java.net.URLDecoder
 import java.net.URLEncoder
 
-private val wikiLink = Regex("""\[\[([^\]]+)\]\]""")
+private val wikiLink = Regex("""\[\[([^\]|]+)(?:\|([^\]]+))?\]\]""")
+private val embedLink = Regex("""!\[\[([^\]|]+)(?:\|[^\]]+)?\]\]""")
 
-/** 把 [[标题]] 预处理成可点击的 Markdown 链接。 */
+/** 把 [[标题]] / [[标题|别名]] 预处理成可点击的 Markdown 链接。 */
 fun preprocessWikiLinks(markdown: String): String =
     wikiLink.replace(markdown) { m ->
         val title = m.groupValues[1].trim()
+        val label = m.groupValues[2].ifBlank { title }.trim()
         val encoded = URLEncoder.encode(title, "UTF-8")
-        "[$title](inkly://note/$encoded)"
+        "[$label](inkly://note/$encoded)"
     }
 
-/** 提取正文中所有 [[标题]]。 */
+/** 提取正文中所有 [[标题]]（忽略别名部分）。 */
 fun extractWikiLinks(markdown: String): List<String> =
     wikiLink.findAll(markdown).map { it.groupValues[1].trim() }.filter { it.isNotBlank() }.distinct().toList()
+
+/** 提取 ![[标题]] 嵌入引用。 */
+fun extractEmbeds(markdown: String): List<String> =
+    embedLink.findAll(markdown).map { it.groupValues[1].trim() }.filter { it.isNotBlank() }.distinct().toList()
 
 private class NoteLinkMovementMethod(private val onOpenNote: (String) -> Unit) : LinkMovementMethod() {
     override fun onTouchEvent(widget: TextView, buffer: Spannable, event: MotionEvent): Boolean {
@@ -63,10 +71,12 @@ private class NoteLinkMovementMethod(private val onOpenNote: (String) -> Unit) :
 fun MarkdownPreview(
     markdown: String,
     modifier: Modifier = Modifier,
+    knownTitles: Set<String> = emptySet(),
     onOpenNote: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
+    val missingColor = MaterialTheme.colorScheme.tertiary.toArgb()
     val markwon = remember {
         Markwon.builder(context)
             .usePlugin(StrikethroughPlugin.create())
@@ -86,7 +96,29 @@ fun MarkdownPreview(
         },
         update = { tv ->
             tv.setTextColor(textColor)
-            markwon.setMarkdown(tv, preprocessWikiLinks(markdown))
+            val spanned = markwon.toMarkdown(preprocessWikiLinks(markdown))
+            if (knownTitles.isNotEmpty() && spanned is Spannable) {
+                spanned.getSpans(0, spanned.length, URLSpan::class.java).forEach { span ->
+                    val url = span.url
+                    if (url.startsWith("inkly://note/")) {
+                        val title = runCatching {
+                            URLDecoder.decode(url.removePrefix("inkly://note/"), "UTF-8")
+                        }.getOrDefault("")
+                        if (title !in knownTitles) {
+                            val start = spanned.getSpanStart(span)
+                            val end = spanned.getSpanEnd(span)
+                            if (start >= 0 && end > start) {
+                                spanned.setSpan(
+                                    ForegroundColorSpan(missingColor),
+                                    start, end,
+                                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            tv.text = spanned
             tv.movementMethod = if (onOpenNote != null) NoteLinkMovementMethod(onOpenNote)
             else LinkMovementMethod.getInstance()
         }

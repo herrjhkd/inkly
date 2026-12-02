@@ -100,6 +100,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun backlinks(note: NoteIndex): List<NoteIndex> = repo.backlinks(note)
 
+    suspend fun backlinkContexts(note: NoteIndex): List<Pair<NoteIndex, String>> {
+        val list = repo.backlinks(note)
+        return list.map { n ->
+            val line = n.content.lines().firstOrNull { it.contains("[[${note.title}]]") || it.contains("[[${note.title}|") }
+            n to (line?.trim()?.take(60) ?: "")
+        }
+    }
+
     fun importShared(text: String) = viewModelScope.launch { repo.importSharedText(text) }
 
     fun exportAll() = viewModelScope.launch { repo.exportAllToDownloads() }

@@ -10,7 +10,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -20,9 +19,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -60,7 +62,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -71,22 +72,46 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.inkly.InklyApp
 import com.inkly.data.NoteIndex
 import com.inkly.ui.AppViewModel
 import com.inkly.ui.components.MarkdownPreview
 import com.inkly.ui.components.extractAttachmentImages
+import com.inkly.ui.components.extractEmbeds
+import com.inkly.ui.components.extractWikiLinks
 import com.inkly.ui.theme.Amber
 import com.inkly.ui.theme.InkBlue
 import com.inkly.ui.theme.Muted
 import kotlinx.coroutines.launch
 import java.io.File
 
+data class Completion(val query: String, val start: Int, val isTag: Boolean)
+
+fun detectCompletion(text: String, cursor: Int): Completion? {
+    val before = text.substring(0, cursor.coerceIn(0, text.length))
+    val open = before.lastIndexOf("[[")
+    if (open >= 0) {
+        val seg = before.substring(open)
+        if (!seg.contains("]]") && !seg.contains('\n') && seg.length <= 40) {
+            return Completion(seg.removePrefix("[["), open, false)
+        }
+    }
+    val m = Regex("""(^|[\s。，,.;；:：])#([^\s#\[\]]{0,20})$""").find(before)
+    if (m != null) {
+        val tag = m.groupValues[2]
+        val start = m.range.last - tag.length
+        return Completion(tag, start, true)
+    }
+    return null
+}
+
 @Composable
 fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote: (String) -> Unit = {}) {
     val ctx = LocalContext.current
     val crypto = (ctx.applicationContext as InklyApp).crypto
     val all by vm.allNotes.collectAsState()
+    val allTags by vm.tags.collectAsState()
     val note: NoteIndex? = all.firstOrNull { it.path == path }
 
     var title by remember(path) { mutableStateOf("") }
@@ -98,12 +123,29 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
     var menuOpen by remember { mutableStateOf(false) }
     var showMove by remember { mutableStateOf(false) }
     var moveTarget by remember { mutableStateOf("") }
-    var backlinks by remember { mutableStateOf<List<NoteIndex>>(emptyList()) }
+    var backlinks by remember { mutableStateOf<List<Pair<NoteIndex, String>>>(emptyList()) }
     var showBacklinks by remember { mutableStateOf(false) }
+    var loaded by remember(path) { mutableStateOf(false) }
+    var completion by remember { mutableStateOf<Completion?>(null) }
+    var showLinks by remember { mutableStateOf(false) }
+    var outLinks by remember { mutableStateOf<List<String>>(emptyList()) }
     var createLinkTitle by remember { mutableStateOf<String?>(null) }
-    var previewLink by remember { mutableStateOf<NoteIndex?>(null) }
+    var previewLink by remember { mutableStateOf<Pair<NoteIndex, String>?>(null) }
+    val scope = rememberCoroutineScope()
+
     val undoStack = remember(path) { mutableStateListOf<TextFieldValue>() }
     val redoStack = remember(path) { mutableStateListOf<TextFieldValue>() }
+
+    var unlockedKey by remember(path) { mutableStateOf<ByteArray?>(null) }
+    var showUnlock by remember { mutableStateOf(false) }
+    var unlockPwd by remember { mutableStateOf("") }
+    var unlockError by remember { mutableStateOf("") }
+    var encryptAfterUnlock by remember { mutableStateOf(false) }
+    var showSetPwd by remember { mutableStateOf(false) }
+    var p1 by remember { mutableStateOf("") }
+    var p2 by remember { mutableStateOf("") }
+    var pwdError by remember { mutableStateOf("") }
+
     var pendingSpeech by remember { mutableStateOf<String?>(null) }
     var listening by remember { mutableStateOf(false) }
     var speechError by remember { mutableStateOf("") }
@@ -131,45 +173,16 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted && recognizer != null) {
             recognizer.setRecognitionListener(speechListener)
-            val intent = android.content.Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            runCatching {
+                recognizer.startListening(android.content.Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                })
             }
-            runCatching { recognizer.startListening(intent) }
-        } else if (!granted) {
-            speechError = "需要麦克风权限"
-        }
+        } else if (!granted) speechError = "需要麦克风权限"
     }
 
-    DisposableEffect(recognizer) {
-        onDispose { recognizer?.destroy() }
-    }
-
-    LaunchedEffect(pendingSpeech) {
-        pendingSpeech?.let { text ->
-            pushUndo(undoStack, body)
-            redoStack.clear()
-            val sel = body.selection
-            val newText = body.text.substring(0, sel.min) + text + body.text.substring(sel.max)
-            body = TextFieldValue(newText, TextRange(sel.min + text.length))
-            pendingSpeech = null
-        }
-    }
-    var loaded by remember(path) { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-
-
-    // 加密状态
-    var unlockedKey by remember(path) { mutableStateOf<ByteArray?>(null) }
-    var showUnlock by remember { mutableStateOf(false) }
-    var unlockPwd by remember { mutableStateOf("") }
-    var unlockError by remember { mutableStateOf("") }
-    var encryptAfterUnlock by remember { mutableStateOf(false) }
-    var showSetPwd by remember { mutableStateOf(false) }
-    var p1 by remember { mutableStateOf("") }
-    var p2 by remember { mutableStateOf("") }
-    var pwdError by remember { mutableStateOf("") }
+    DisposableEffect(recognizer) { onDispose { recognizer?.destroy() } }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -181,10 +194,8 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
                 }
             }
             pushUndo(undoStack, body)
-            body = TextFieldValue(
-                body.text + "\n![](attachments/$name)\n",
-                TextRange(body.text.length + "\n![](attachments/$name)\n".length)
-            )
+            val snippet = "\n![](attachments/$name)\n"
+            body = TextFieldValue(body.text + snippet, TextRange(body.text.length + snippet.length))
         }
     }
 
@@ -197,6 +208,17 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
                 body = TextFieldValue(vm.loadBody(n))
                 loaded = true
             }
+        }
+    }
+
+    LaunchedEffect(pendingSpeech) {
+        pendingSpeech?.let { text ->
+            pushUndo(undoStack, body)
+            redoStack.clear()
+            val sel = body.selection
+            val newText = body.text.substring(0, sel.min) + text + body.text.substring(sel.max)
+            body = TextFieldValue(newText, TextRange(sel.min + text.length))
+            pendingSpeech = null
         }
     }
 
@@ -245,7 +267,25 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
         body = TextFieldValue(newText, TextRange(sel.min + prefix.length))
     }
 
+    fun applyCompletion(chosen: String) {
+        val comp = completion ?: return
+        if (chosen.isBlank()) { completion = null; return }
+        pushUndo(undoStack, body)
+        redoStack.clear()
+        val text = body.text
+        val cursor = body.selection.start
+        val insert = if (comp.isTag) "#$chosen " else "[[$chosen]]"
+        val newText = text.substring(0, comp.start) + insert + text.substring(cursor.coerceAtMost(text.length))
+        body = TextFieldValue(newText, TextRange(comp.start + insert.length))
+        completion = null
+    }
+
     BackHandler { saveAndExit() }
+
+    val knownTitles = remember(all) { all.map { it.title }.toSet() }
+    val embedNotes = remember(body.text, all) {
+        extractEmbeds(body.text).mapNotNull { t -> all.firstOrNull { it.title == t } }
+    }
 
     Column(Modifier.fillMaxSize().imePadding()) {
         Row(
@@ -288,6 +328,13 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
                 Icon(Icons.Default.MoreVert, contentDescription = "更多", tint = Muted)
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(text = { Text("插入链接") }, onClick = {
+                    menuOpen = false
+                    val t = body.text
+                    val cursor = body.selection.start
+                    body = TextFieldValue(t.substring(0, cursor) + "[[" + t.substring(cursor), TextRange(cursor + 2))
+                    completion = Completion("", cursor, false)
+                })
                 DropdownMenuItem(text = { Text("插入图片") }, onClick = {
                     menuOpen = false
                     imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -297,9 +344,15 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
                     moveTarget = note?.folder ?: ""
                     showMove = true
                 })
-                DropdownMenuItem(text = { Text("反向链接") }, onClick = {
+                DropdownMenuItem(text = { Text("出链与反链") }, onClick = {
                     menuOpen = false
-                    note?.let { n -> scope.launch { backlinks = vm.backlinks(n); showBacklinks = true } }
+                    note?.let { n ->
+                        scope.launch {
+                            outLinks = extractWikiLinks(body.text)
+                            backlinks = vm.backlinkContexts(n)
+                            showLinks = true
+                        }
+                    }
                 })
                 if (note?.encrypted != true) {
                     DropdownMenuItem(text = { Text("加密这篇笔记") }, onClick = {
@@ -327,27 +380,27 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
                 ToolBtn("☑ ") { insertLine("- [ ] ") }
                 ToolBtn("> ") { insertLine("> ") }
                 ToolBtn("`") { insert("`", "`") }
-                ToolBtn("```") { insert("\n```\n", "\n```\n") }
+                ToolBtn("[[") {
+                    val t = body.text
+                    val cursor = body.selection.start
+                    body = TextFieldValue(t.substring(0, cursor) + "[[" + t.substring(cursor), TextRange(cursor + 2))
+                    completion = Completion("", cursor, false)
+                }
                 IconButton(onClick = {
                     speechError = ""
                     val granted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                     if (granted) {
-                        if (recognizer == null) {
-                            speechError = "设备不支持语音识别"
-                        } else {
+                        if (recognizer == null) speechError = "设备不支持语音识别" else {
                             recognizer.setRecognitionListener(speechListener)
-                            val intent = android.content.Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                            runCatching {
+                                recognizer.startListening(android.content.Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                                })
                             }
-                            runCatching { recognizer.startListening(intent) }
                         }
-                    } else {
-                        micPermission.launch(Manifest.permission.RECORD_AUDIO)
-                    }
-                }) {
-                    Icon(if (listening) Icons.Default.Mic else Icons.Default.Mic, contentDescription = "语音", tint = if (listening) Amber else InkBlue)
-                }
+                    } else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                }) { Icon(Icons.Default.Mic, contentDescription = "语音", tint = if (listening) Amber else InkBlue) }
                 Spacer(Modifier.weight(1f))
                 IconButton(
                     onClick = {
@@ -370,10 +423,44 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
             }
         }
 
+        if (completion != null && !preview) {
+            val comp = completion!!
+            val matches = if (comp.isTag) {
+                allTags.filter { it.contains(comp.query, true) }.take(8)
+            } else {
+                all.map { it.title }.filter { it.contains(comp.query, true) }.distinct().take(8)
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant
+            ) {
+                Column {
+                    LazyColumn(Modifier.heightIn(max = 200.dp)) {
+                        items(matches) { m ->
+                            Text(
+                                if (comp.isTag) "#$m" else m,
+                                modifier = Modifier.fillMaxWidth().clickable { applyCompletion(m) }.padding(12.dp),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        item {
+                            Text(
+                                "新建「${comp.query}」",
+                                modifier = Modifier.fillMaxWidth().clickable { applyCompletion(comp.query) }.padding(12.dp),
+                                color = InkBlue
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (speechError.isNotEmpty()) {
             Text(speechError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
         }
+
         Text(
             if (tagsText.isBlank()) "+ 添加标签" else "标签：" + tagsText,
             style = MaterialTheme.typography.labelSmall,
@@ -384,14 +471,31 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
         if (preview) {
             val scroll = rememberScrollState()
             Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp)) {
-                MarkdownPreview(body.text, Modifier.fillMaxWidth(), onOpenNote = { linkTitle ->
-                    val target = vm.allNotes.value.firstOrNull { it.title == linkTitle }
-                    if (target != null) {
-                        previewLink = target
-                    } else {
-                        createLinkTitle = linkTitle
+                MarkdownPreview(
+                    body.text,
+                    Modifier.fillMaxWidth(),
+                    knownTitles = knownTitles,
+                    onOpenNote = { linkTitle ->
+                        val target = vm.allNotes.value.firstOrNull { it.title == linkTitle }
+                        if (target != null) {
+                            previewLink = target to (target.content.take(220))
+                        } else {
+                            createLinkTitle = linkTitle
+                        }
                     }
-                })
+                )
+                embedNotes.forEach { e ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp)) {
+                            Text("引用：${e.title}", fontWeight = FontWeight.SemiBold, color = InkBlue)
+                            Text(e.content.take(160).ifBlank { "（空笔记）" }, style = MaterialTheme.typography.bodySmall, color = Muted)
+                        }
+                    }
+                }
                 extractAttachmentImages(body.text).forEach { rel ->
                     val f = File(ctx.filesDir, rel)
                     if (f.exists()) {
@@ -418,6 +522,7 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
                         redoStack.clear()
                     }
                     body = nv
+                    completion = detectCompletion(nv.text, nv.selection.start)
                 },
                 modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
                 textStyle = TextStyle(fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface, lineHeight = 25.sp),
@@ -455,7 +560,7 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
         AlertDialog(
             onDismissRequest = { showDelete = false },
             title = { Text("删除这篇笔记？") },
-            text = { Text("文件会从设备上删除，无法恢复。") },
+            text = { Text("文件会移入回收站，可在设置里恢复。") },
             confirmButton = {
                 TextButton(onClick = {
                     note?.let { vm.deleteNote(it) }
@@ -496,115 +601,37 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
         )
     }
 
-    if (showBacklinks) {
+    if (showLinks) {
         AlertDialog(
-            onDismissRequest = { showBacklinks = false },
-            title = { Text("反向链接（${backlinks.size}）") },
+            onDismissRequest = { showLinks = false },
+            title = { Text("链接") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    if (backlinks.isEmpty()) {
-                        Text("还没有其他笔记引用这篇", color = Muted)
-                    } else {
-                        backlinks.forEach { b -> Text("· ${b.title}", modifier = Modifier.padding(vertical = 4.dp)) }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showBacklinks = false }) { Text("关闭") } }
-        )
-    }
-
-    if (showSetPwd) {
-        AlertDialog(
-            onDismissRequest = { showSetPwd = false },
-            title = { Text("设置加密密码") },
-            text = {
-                Column {
-                    Text("密码只用于本机加密，忘了解不开，请记牢。", style = MaterialTheme.typography.bodySmall, color = Muted)
-                    Spacer(Modifier.height(8.dp))
-                    PasswordField(p1, { p1 = it }, "密码")
-                    Spacer(Modifier.height(8.dp))
-                    PasswordField(p2, { p2 = it }, "再输一次")
-                    if (pwdError.isNotEmpty()) Text(pwdError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    when {
-                        p1.length < 4 -> pwdError = "至少 4 位"
-                        p1 != p2 -> pwdError = "两次输入不一致"
-                        crypto.setupPassword(p1) -> {
-                            showSetPwd = false
-                            pwdError = ""
-                            doEncrypt(p1)
-                            p1 = ""; p2 = ""
-                        }
-                        else -> pwdError = "设置失败"
-                    }
-                }) { Text("加密") }
-            },
-            dismissButton = { TextButton(onClick = { showSetPwd = false }) { Text("取消") } }
-        )
-    }
-
-    if (showUnlock) {
-        AlertDialog(
-            onDismissRequest = {
-                showUnlock = false
-                if (encryptAfterUnlock) encryptAfterUnlock = false else if (!loaded) onBack()
-            },
-            title = { Text(if (encryptAfterUnlock) "输入密码加密" else "这篇笔记已加密") },
-            text = {
-                Column {
-                    PasswordField(unlockPwd, { unlockPwd = it }, "密码")
-                    if (unlockError.isNotEmpty()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(unlockError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (encryptAfterUnlock) {
-                        doEncrypt(unlockPwd)
-                    } else {
-                        val key = crypto.unlock(unlockPwd)
-                        if (key == null) {
-                            unlockError = "密码不正确"
-                        } else {
-                            val n = note ?: return@TextButton
-                            scope.launch {
-                                body = TextFieldValue(crypto.decrypt(key, vm.loadBody(n)))
-                                unlockedKey = key
-                                loaded = true
-                                showUnlock = false
-                                unlockPwd = ""
-                                unlockError = ""
+                    Text("出链（${outLinks.size}）", fontWeight = FontWeight.SemiBold)
+                    if (outLinks.isEmpty()) Text("本文没有引用别的笔记", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    outLinks.forEach { l -> Text("· $l", modifier = Modifier.padding(vertical = 3.dp)) }
+                    Spacer(Modifier.height(12.dp))
+                    Text("反向链接（${backlinks.size}）", fontWeight = FontWeight.SemiBold)
+                    if (backlinks.isEmpty()) Text("还没有笔记引用这篇", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    backlinks.forEach { (n, ctxLine) ->
+                        Column(Modifier.padding(vertical = 4.dp)) {
+                            Text(n.title, color = InkBlue)
+                            if (ctxLine.isNotBlank()) {
+                                Text("…$ctxLine…", style = MaterialTheme.typography.bodySmall, color = Muted, maxLines = 2)
                             }
                         }
                     }
-                }) { Text(if (encryptAfterUnlock) "加密" else "解锁") }
+                }
             },
-            dismissButton = {
-                TextButton(onClick = {
-                    showUnlock = false
-                    if (!loaded) onBack()
-                }) { Text("取消") }
-            }
+            confirmButton = { TextButton(onClick = { showLinks = false }) { Text("关闭") } }
         )
     }
-    previewLink?.let { target ->
+
+    previewLink?.let { (target, snippet) ->
         AlertDialog(
             onDismissRequest = { previewLink = null },
             title = { Text(target.title) },
-            text = {
-                Column {
-                    Text(
-                        target.content.take(220).ifBlank { "（空笔记）" },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Muted
-                    )
-                }
-            },
+            text = { Text(snippet.ifBlank { "（空笔记）" }, style = MaterialTheme.typography.bodySmall, color = Muted) },
             confirmButton = {
                 TextButton(onClick = {
                     previewLink = null
