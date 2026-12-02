@@ -7,6 +7,8 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.inkly.InklyApp
 import com.inkly.data.NoteIndex
+import com.inkly.data.NoteRepository
+import com.inkly.util.Prefs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -18,6 +20,13 @@ import kotlinx.coroutines.launch
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val repo = (app as InklyApp).repository
+    private val prefs = Prefs(app)
+
+    val themeMode = MutableStateFlow(prefs.themeMode)
+    val sortMode = MutableStateFlow(prefs.sortMode)
+
+    fun setThemeMode(v: Int) { prefs.themeMode = v; themeMode.value = v }
+    fun setSortMode(v: Int) { prefs.sortMode = v; sortMode.value = v }
 
     val allNotes: StateFlow<List<NoteIndex>> = repo.dao.observeAll()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -27,12 +36,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val favoriteOnly = MutableStateFlow(false)
 
     val notes: StateFlow<List<NoteIndex>> = combine(
-        allNotes, folderFilter, tagFilter, favoriteOnly
-    ) { list, folder, tag, favOnly ->
-        list.filter { n ->
+        allNotes, folderFilter, tagFilter, favoriteOnly, sortMode
+    ) { list, folder, tag, favOnly, sort ->
+        val filtered = list.filter { n ->
             (folder.isBlank() || n.folder == folder) &&
                 (tag == null || n.tagList.contains(tag)) &&
                 (!favOnly || n.favorite)
+        }
+        when (sort) {
+            1 -> filtered.sortedByDescending { it.createdAt }
+            2 -> filtered.sortedBy { it.title }
+            else -> filtered.sortedByDescending { it.updatedAt }
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -72,6 +86,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteNote(note: NoteIndex) = viewModelScope.launch { repo.delete(note) }
 
+    suspend fun trashList(): List<NoteRepository.TrashItem> = repo.trashList()
+
+    fun restoreFromTrash(path: String) = viewModelScope.launch { repo.restore(path) }
+
+    fun emptyTrash() = viewModelScope.launch { repo.emptyTrash() }
+
     fun toggleFavorite(note: NoteIndex) = viewModelScope.launch { repo.toggleFavorite(note) }
 
     suspend fun backlinks(note: NoteIndex): List<NoteIndex> = repo.backlinks(note)
@@ -79,6 +99,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun importShared(text: String) = viewModelScope.launch { repo.importSharedText(text) }
 
     fun exportAll() = viewModelScope.launch { repo.exportAllToDownloads() }
+
+    fun renameTag(old: String, new: String) = viewModelScope.launch {
+        allNotes.value.filter { it.tagList.contains(old) }.forEach { n ->
+            repo.setTags(n, n.tagList.map { if (it == old) new else it })
+        }
+    }
+
+    fun deleteTag(tag: String) = viewModelScope.launch {
+        allNotes.value.filter { it.tagList.contains(tag) }.forEach { n ->
+            repo.setTags(n, n.tagList.filter { it != tag })
+        }
+    }
 
     companion object {
         fun factory(app: Application) = viewModelFactory {

@@ -145,10 +145,10 @@ fun InklyNav(vm: AppViewModel) {
         }
     ) {
         Scaffold(
-            containerColor = Paper,
+            containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
                 if (!route.startsWith("editor")) {
-                    NavigationBar(containerColor = Color.White) {
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                         NavigationBarItem(
                             selected = route == "notes",
                             onClick = {
@@ -194,7 +194,11 @@ fun InklyNav(vm: AppViewModel) {
                 composable("settings") { SettingsScreen(vm) }
                 composable("editor/{path}") { entry ->
                     val p = entry.arguments?.getString("path")?.let { Uri.decode(it) } ?: ""
-                    EditorScreen(vm = vm, path = p, onBack = { nav.popBackStack() })
+                    EditorScreen(
+                        vm = vm, path = p,
+                        onBack = { nav.popBackStack() },
+                        onOpenNote = { target -> nav.navigate("editor/${Uri.encode(target)}") }
+                    )
                 }
             }
         }

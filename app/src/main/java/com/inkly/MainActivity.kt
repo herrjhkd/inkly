@@ -4,7 +4,10 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.inkly.ui.AppViewModel
@@ -20,13 +23,19 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
         setContent {
             val vm: AppViewModel = viewModel(factory = AppViewModel.factory(application))
+            val themeMode by vm.themeMode.collectAsState()
+            val dark = when (themeMode) {
+                0 -> isSystemInDarkTheme()
+                1 -> false
+                else -> true
+            }
             LaunchedEffect(sharedText.value) {
                 sharedText.value?.let {
                     vm.importShared(it)
                     sharedText.value = null
                 }
             }
-            InklyTheme {
+            InklyTheme(dark = dark) {
                 InklyNav(vm)
             }
         }

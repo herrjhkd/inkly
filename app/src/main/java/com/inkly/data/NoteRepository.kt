@@ -10,6 +10,9 @@ class NoteRepository(private val context: Context, private val db: AppDatabase) 
 
     private val notesDir: File = File(context.filesDir, "notes").apply { mkdirs() }
     private val attachDir: File = File(context.filesDir, "attachments").apply { mkdirs() }
+    private val trashDir: File = File(notesDir, ".trash").apply { mkdirs() }
+
+    data class TrashItem(val path: String, val title: String, val deletedAt: Long)
 
     fun notesRoot(): File = notesDir
     fun attachmentsRoot(): File = attachDir
@@ -21,6 +24,7 @@ class NoteRepository(private val context: Context, private val db: AppDatabase) 
         runCatching {
             val files = notesDir.walkTopDown()
                 .filter { it.isFile && it.name.endsWith(".md", ignoreCase = true) }
+                .filter { !it.relativeTo(notesDir).invariantSeparatorsPath.startsWith(".trash/") }
                 .toList()
             val items = files.mapNotNull { f ->
                 runCatching {
@@ -42,6 +46,7 @@ class NoteRepository(private val context: Context, private val db: AppDatabase) 
             }
             val dirs = notesDir.walkTopDown()
                 .filter { it.isDirectory && it != notesDir }
+                .filter { !it.relativeTo(notesDir).invariantSeparatorsPath.startsWith(".trash") }
                 .map { it.relativeTo(notesDir).invariantSeparatorsPath }
                 .toList()
             dao.deleteAll()
@@ -131,8 +136,41 @@ class NoteRepository(private val context: Context, private val db: AppDatabase) 
     }
 
     suspend fun delete(note: NoteIndex) = withContext(Dispatchers.IO) {
-        File(notesDir, note.path).delete()
+        val src = File(notesDir, note.path)
+        if (src.exists()) {
+            val dest = File(trashDir, note.path)
+            dest.parentFile?.mkdirs()
+            src.renameTo(dest)
+        }
         dao.deletePath(note.path)
+    }
+
+    suspend fun trashList(): List<TrashItem> = withContext(Dispatchers.IO) {
+        if (!trashDir.exists()) return@withContext emptyList()
+        trashDir.walkTopDown()
+            .filter { it.isFile && it.name.endsWith(".md", ignoreCase = true) }
+            .map { f ->
+                val rel = f.relativeTo(trashDir).invariantSeparatorsPath
+                val (meta, _) = Frontmatter.parse(runCatching { f.readText() }.getOrDefault(""))
+                TrashItem(rel, meta.title.ifBlank { f.nameWithoutExtension }, f.lastModified())
+            }
+            .sortedByDescending { it.deletedAt }
+            .toList()
+    }
+
+    suspend fun restore(path: String): Boolean = withContext(Dispatchers.IO) {
+        val src = File(trashDir, path)
+        if (!src.exists()) return@withContext false
+        val dest = File(notesDir, path)
+        dest.parentFile?.mkdirs()
+        val ok = src.renameTo(dest)
+        if (ok) sync()
+        ok
+    }
+
+    suspend fun emptyTrash() = withContext(Dispatchers.IO) {
+        trashDir.deleteRecursively()
+        trashDir.mkdirs()
     }
 
     suspend fun setTags(note: NoteIndex, tags: List<String>) = withContext(Dispatchers.IO) {

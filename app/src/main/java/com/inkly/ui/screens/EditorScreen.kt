@@ -1,17 +1,24 @@
 package com.inkly.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -25,9 +32,12 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -39,9 +49,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,32 +64,33 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.inkly.InklyApp
-import java.io.File
 import com.inkly.data.NoteIndex
 import com.inkly.ui.AppViewModel
 import com.inkly.ui.components.MarkdownPreview
 import com.inkly.ui.components.extractAttachmentImages
 import com.inkly.ui.theme.Amber
 import com.inkly.ui.theme.InkBlue
-import com.inkly.ui.theme.InkText
 import com.inkly.ui.theme.Muted
 import kotlinx.coroutines.launch
+import java.io.File
 
 @Composable
-fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit) {
+fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote: (String) -> Unit = {}) {
     val ctx = LocalContext.current
     val crypto = (ctx.applicationContext as InklyApp).crypto
     val all by vm.allNotes.collectAsState()
     val note: NoteIndex? = all.firstOrNull { it.path == path }
 
     var title by remember(path) { mutableStateOf("") }
-    var body by remember(path) { mutableStateOf("") }
+    var body by remember(path) { mutableStateOf(TextFieldValue("")) }
     var tagsText by remember(path) { mutableStateOf("") }
     var preview by remember(path) { mutableStateOf(false) }
     var showTags by remember { mutableStateOf(false) }
@@ -87,8 +100,76 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit) {
     var moveTarget by remember { mutableStateOf("") }
     var backlinks by remember { mutableStateOf<List<NoteIndex>>(emptyList()) }
     var showBacklinks by remember { mutableStateOf(false) }
+    var createLinkTitle by remember { mutableStateOf<String?>(null) }
+    val undoStack = remember(path) { mutableStateListOf<TextFieldValue>() }
+    val redoStack = remember(path) { mutableStateListOf<TextFieldValue>() }
+    var pendingSpeech by remember { mutableStateOf<String?>(null) }
+    var listening by remember { mutableStateOf(false) }
+    var speechError by remember { mutableStateOf("") }
+    val recognizer = remember { runCatching { SpeechRecognizer.createSpeechRecognizer(ctx) }.getOrNull() }
+    val speechListener = remember {
+        object : RecognitionListener {
+            override fun onReadyForSpeech(params: android.os.Bundle?) { listening = true }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() { listening = false }
+            override fun onError(error: Int) {
+                listening = false
+                speechError = "没听清或设备不支持语音识别"
+            }
+            override fun onResults(results: android.os.Bundle?) {
+                listening = false
+                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                if (!text.isNullOrBlank()) pendingSpeech = text
+            }
+            override fun onPartialResults(partialResults: android.os.Bundle?) {}
+            override fun onEvent(eventType: Int, params: android.os.Bundle?) {}
+        }
+    }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted && recognizer != null) {
+            recognizer.setRecognitionListener(speechListener)
+            val intent = android.content.Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            }
+            runCatching { recognizer.startListening(intent) }
+        } else if (!granted) {
+            speechError = "需要麦克风权限"
+        }
+    }
+
+    DisposableEffect(recognizer) {
+        onDispose { recognizer?.destroy() }
+    }
+
+    LaunchedEffect(pendingSpeech) {
+        pendingSpeech?.let { text ->
+            pushUndo(undoStack, body)
+            redoStack.clear()
+            val sel = body.selection
+            val newText = body.text.substring(0, sel.min) + text + body.text.substring(sel.max)
+            body = TextFieldValue(newText, TextRange(sel.min + text.length))
+            pendingSpeech = null
+        }
+    }
     var loaded by remember(path) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+
+    // 加密状态
+    var unlockedKey by remember(path) { mutableStateOf<ByteArray?>(null) }
+    var showUnlock by remember { mutableStateOf(false) }
+    var unlockPwd by remember { mutableStateOf("") }
+    var unlockError by remember { mutableStateOf("") }
+    var encryptAfterUnlock by remember { mutableStateOf(false) }
+    var showSetPwd by remember { mutableStateOf(false) }
+    var p1 by remember { mutableStateOf("") }
+    var p2 by remember { mutableStateOf("") }
+    var pwdError by remember { mutableStateOf("") }
+
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             val dir = (ctx.applicationContext as InklyApp).repository.attachmentsRoot()
@@ -98,30 +179,21 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit) {
                     File(dir, name).outputStream().use { out -> input.copyTo(out) }
                 }
             }
-            body = body + "\n![](attachments/$name)\n"
+            pushUndo(undoStack, body)
+            body = TextFieldValue(
+                body.text + "\n![](attachments/$name)\n",
+                TextRange(body.text.length + "\n![](attachments/$name)\n".length)
+            )
         }
     }
-
-    // 加密状态
-    var unlockedKey by remember(path) { mutableStateOf<ByteArray?>(null) }
-    var showUnlock by remember { mutableStateOf(false) }
-    var unlockPwd by remember { mutableStateOf("") }
-    var unlockError by remember { mutableStateOf("") }
-    var encryptAfterUnlock by remember { mutableStateOf(false) }
-    var showSetPwd by remember { mutableStateOf(false) }
-    var pwd1 by remember { mutableStateOf("") }
-    var pwd2 by remember { mutableStateOf("") }
-    var pwdError by remember { mutableStateOf("") }
 
     LaunchedEffect(path, note?.path) {
         val n = note ?: return@LaunchedEffect
         if (!loaded) {
             title = n.title
             tagsText = n.tagList.joinToString(", ")
-            if (n.encrypted) {
-                showUnlock = true
-            } else {
-                body = vm.loadBody(n)
+            if (n.encrypted) showUnlock = true else {
+                body = TextFieldValue(vm.loadBody(n))
                 loaded = true
             }
         }
@@ -131,9 +203,9 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit) {
         note?.let { n ->
             val tags = tagsText.split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }
             if (n.encrypted) {
-                unlockedKey?.let { key -> vm.saveEncrypted(n, crypto.encrypt(key, body)) }
+                unlockedKey?.let { key -> vm.saveEncrypted(n, crypto.encrypt(key, body.text)) }
             } else {
-                vm.saveNote(n, title, body, tags)
+                vm.saveNote(n, title, body.text, tags)
             }
         }
         onBack()
@@ -141,18 +213,35 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit) {
 
     fun doEncrypt(password: String) {
         val key = crypto.unlock(password)
-        if (key == null) {
-            unlockError = "密码不正确"
-            return
-        }
+        if (key == null) { unlockError = "密码不正确"; return }
         val n = note ?: return
-        vm.saveEncrypted(n, crypto.encrypt(key, body))
+        vm.saveEncrypted(n, crypto.encrypt(key, body.text))
         unlockedKey = key
         loaded = true
         showUnlock = false
         encryptAfterUnlock = false
         unlockPwd = ""
         unlockError = ""
+    }
+
+    fun insert(before: String, after: String = "") {
+        pushUndo(undoStack, body)
+        redoStack.clear()
+        val sel = body.selection
+        val text = body.text
+        val selected = text.substring(sel.min, sel.max)
+        val newText = text.substring(0, sel.min) + before + selected + after + text.substring(sel.max)
+        body = TextFieldValue(newText, TextRange(sel.min + before.length + selected.length + after.length))
+    }
+
+    fun insertLine(prefix: String) {
+        pushUndo(undoStack, body)
+        redoStack.clear()
+        val sel = body.selection
+        val text = body.text
+        val lineStart = text.lastIndexOf('\n', sel.min - 1).let { if (it < 0) 0 else it + 1 }
+        val newText = text.substring(0, lineStart) + prefix + text.substring(lineStart)
+        body = TextFieldValue(newText, TextRange(sel.min + prefix.length))
     }
 
     BackHandler { saveAndExit() }
@@ -169,7 +258,7 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit) {
                 value = title,
                 onValueChange = { title = it },
                 singleLine = true,
-                textStyle = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = InkText),
+                textStyle = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface),
                 modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
                 decorationBox = { inner ->
                     if (title.isEmpty()) Text("无标题", color = Muted, fontSize = 18.sp)
@@ -214,12 +303,7 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit) {
                 if (note?.encrypted != true) {
                     DropdownMenuItem(text = { Text("加密这篇笔记") }, onClick = {
                         menuOpen = false
-                        if (crypto.hasPassword()) {
-                            encryptAfterUnlock = true
-                            showUnlock = true
-                        } else {
-                            showSetPwd = true
-                        }
+                        if (crypto.hasPassword()) { encryptAfterUnlock = true; showUnlock = true } else showSetPwd = true
                     })
                 }
                 DropdownMenuItem(text = { Text("删除", color = MaterialTheme.colorScheme.error) }, onClick = {
@@ -229,20 +313,86 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit) {
             }
         }
 
+        if (!preview) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ToolBtn("# ") { insertLine("# ") }
+                ToolBtn("**") { insert("**", "**") }
+                ToolBtn("_") { insert("*", "*") }
+                ToolBtn("• ") { insertLine("- ") }
+                ToolBtn("☑ ") { insertLine("- [ ] ") }
+                ToolBtn("> ") { insertLine("> ") }
+                ToolBtn("`") { insert("`", "`") }
+                ToolBtn("```") { insert("\n```\n", "\n```\n") }
+                IconButton(onClick = {
+                    speechError = ""
+                    val granted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        if (recognizer == null) {
+                            speechError = "设备不支持语音识别"
+                        } else {
+                            recognizer.setRecognitionListener(speechListener)
+                            val intent = android.content.Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                            }
+                            runCatching { recognizer.startListening(intent) }
+                        }
+                    } else {
+                        micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }) {
+                    Icon(if (listening) Icons.Default.Mic else Icons.Default.Mic, contentDescription = "语音", tint = if (listening) Amber else InkBlue)
+                }
+                Spacer(Modifier.weight(1f))
+                IconButton(
+                    onClick = {
+                        if (undoStack.isNotEmpty()) {
+                            redoStack.add(body)
+                            body = undoStack.removeAt(undoStack.lastIndex)
+                        }
+                    },
+                    enabled = undoStack.isNotEmpty()
+                ) { Icon(Icons.Default.Undo, contentDescription = "撤销", tint = if (undoStack.isEmpty()) Muted else InkBlue) }
+                IconButton(
+                    onClick = {
+                        if (redoStack.isNotEmpty()) {
+                            undoStack.add(body)
+                            body = redoStack.removeAt(redoStack.lastIndex)
+                        }
+                    },
+                    enabled = redoStack.isNotEmpty()
+                ) { Icon(Icons.Default.Redo, contentDescription = "重做", tint = if (redoStack.isEmpty()) Muted else InkBlue) }
+            }
+        }
+
+        if (speechError.isNotEmpty()) {
+            Text(speechError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+        }
         Text(
             if (tagsText.isBlank()) "+ 添加标签" else "标签：" + tagsText,
             style = MaterialTheme.typography.labelSmall,
             color = Muted,
-            modifier = Modifier
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-                .clickable { showTags = true }
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).clickable { showTags = true }
         )
 
         if (preview) {
             val scroll = rememberScrollState()
             Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp)) {
-                MarkdownPreview(body, Modifier.fillMaxWidth())
-                extractAttachmentImages(body).forEach { rel ->
+                MarkdownPreview(body.text, Modifier.fillMaxWidth(), onOpenNote = { linkTitle ->
+                    val target = vm.allNotes.value.firstOrNull { it.title == linkTitle }
+                    if (target != null) {
+                        saveAndExit()
+                        onOpenNote(target.path)
+                    } else {
+                        createLinkTitle = linkTitle
+                    }
+                })
+                extractAttachmentImages(body.text).forEach { rel ->
                     val f = File(ctx.filesDir, rel)
                     if (f.exists()) {
                         val bmp = BitmapFactory.decodeFile(f.absolutePath)
@@ -261,11 +411,18 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit) {
         } else {
             BasicTextField(
                 value = body,
-                onValueChange = { body = it },
+                onValueChange = { nv ->
+                    if (nv.text != body.text) {
+                        if (undoStack.size > 100) undoStack.removeAt(0)
+                        undoStack.add(body)
+                        redoStack.clear()
+                    }
+                    body = nv
+                },
                 modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
-                textStyle = TextStyle(fontSize = 16.sp, color = InkText, lineHeight = 25.sp),
+                textStyle = TextStyle(fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface, lineHeight = 25.sp),
                 decorationBox = { inner ->
-                    if (body.isEmpty()) Text("开始写点什么… 支持 Markdown", color = Muted, fontSize = 16.sp)
+                    if (body.text.isEmpty()) Text("开始写点什么… 支持 Markdown", color = Muted, fontSize = 16.sp)
                     inner()
                 }
             )
@@ -280,18 +437,16 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit) {
             text = {
                 Text("用逗号分隔，例如：读书, 灵感")
                 Spacer(Modifier.height(8.dp))
-                Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFF4F2ED)) {
+                Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                     BasicTextField(
                         value = input,
                         onValueChange = { input = it },
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        textStyle = TextStyle(fontSize = 15.sp, color = InkText)
+                        textStyle = TextStyle(fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
                     )
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { tagsText = input; showTags = false }) { Text("确定") }
-            },
+            confirmButton = { TextButton(onClick = { tagsText = input; showTags = false }) { Text("确定") } },
             dismissButton = { TextButton(onClick = { showTags = false }) { Text("取消") } }
         )
     }
@@ -320,12 +475,12 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit) {
                 Column {
                     Text("留空表示根目录；也可以输入新文件夹名。", style = MaterialTheme.typography.bodySmall, color = Muted)
                     Spacer(Modifier.height(8.dp))
-                    Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFF4F2ED)) {
+                    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                         BasicTextField(
                             value = moveTarget,
                             onValueChange = { moveTarget = it },
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            textStyle = TextStyle(fontSize = 15.sp, color = InkText)
+                            textStyle = TextStyle(fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
                         )
                     }
                 }
@@ -366,22 +521,22 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit) {
                 Column {
                     Text("密码只用于本机加密，忘了解不开，请记牢。", style = MaterialTheme.typography.bodySmall, color = Muted)
                     Spacer(Modifier.height(8.dp))
-                    PasswordField(pwd1, { pwd1 = it }, "密码")
+                    PasswordField(p1, { p1 = it }, "密码")
                     Spacer(Modifier.height(8.dp))
-                    PasswordField(pwd2, { pwd2 = it }, "再输一次")
+                    PasswordField(p2, { p2 = it }, "再输一次")
                     if (pwdError.isNotEmpty()) Text(pwdError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     when {
-                        pwd1.length < 4 -> pwdError = "至少 4 位"
-                        pwd1 != pwd2 -> pwdError = "两次输入不一致"
-                        crypto.setupPassword(pwd1) -> {
+                        p1.length < 4 -> pwdError = "至少 4 位"
+                        p1 != p2 -> pwdError = "两次输入不一致"
+                        crypto.setupPassword(p1) -> {
                             showSetPwd = false
                             pwdError = ""
-                            doEncrypt(pwd1)
-                            pwd1 = ""; pwd2 = ""
+                            doEncrypt(p1)
+                            p1 = ""; p2 = ""
                         }
                         else -> pwdError = "设置失败"
                     }
@@ -418,7 +573,7 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit) {
                         } else {
                             val n = note ?: return@TextButton
                             scope.launch {
-                                body = crypto.decrypt(key, vm.loadBody(n))
+                                body = TextFieldValue(crypto.decrypt(key, vm.loadBody(n)))
                                 unlockedKey = key
                                 loaded = true
                                 showUnlock = false
@@ -437,18 +592,51 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit) {
             }
         )
     }
+    createLinkTitle?.let { t ->
+        AlertDialog(
+            onDismissRequest = { createLinkTitle = null },
+            title = { Text("新建笔记") },
+            text = { Text("还没有标题为「$t」的笔记，要新建一篇吗？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    createLinkTitle = null
+                    scope.launch {
+                        val n = vm.createNote(t)
+                        saveAndExit()
+                        onOpenNote(n.path)
+                    }
+                }) { Text("新建") }
+            },
+            dismissButton = { TextButton(onClick = { createLinkTitle = null }) { Text("取消") } }
+        )
+    }
+}
+
+private fun pushUndo(stack: MutableList<TextFieldValue>, value: TextFieldValue) {
+    if (stack.size > 100) stack.removeAt(0)
+    stack.add(value)
+}
+
+@Composable
+private fun ToolBtn(label: String, onClick: () -> Unit) {
+    Text(
+        label,
+        modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp),
+        color = InkBlue,
+        fontWeight = FontWeight.Medium
+    )
 }
 
 @Composable
 private fun PasswordField(value: String, onChange: (String) -> Unit, placeholder: String) {
-    Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFF4F2ED)) {
+    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
         BasicTextField(
             value = value,
             onValueChange = onChange,
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth().padding(12.dp),
-            textStyle = TextStyle(fontSize = 15.sp, color = InkText),
+            textStyle = TextStyle(fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface),
             decorationBox = { inner ->
                 if (value.isEmpty()) Text(placeholder, color = Muted, fontSize = 15.sp)
                 inner()
