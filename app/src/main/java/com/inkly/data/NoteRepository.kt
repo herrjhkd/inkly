@@ -22,6 +22,10 @@ class NoteRepository(private val context: Context, private val db: AppDatabase) 
 
     suspend fun sync() = withContext(Dispatchers.IO) {
         runCatching {
+            runCatching {
+                val cutoff = System.currentTimeMillis() - 30L * 24 * 3600 * 1000
+                trashDir.listFiles()?.filter { it.isFile && it.lastModified() < cutoff }?.forEach { it.delete() }
+            }
             val files = notesDir.walkTopDown()
                 .filter { it.isFile && it.name.endsWith(".md", ignoreCase = true) }
                 .filter { !it.relativeTo(notesDir).invariantSeparatorsPath.startsWith(".trash/") }
@@ -260,6 +264,8 @@ class NoteRepository(private val context: Context, private val db: AppDatabase) 
         renderer.render(parser.parse(markdown))
     }.getOrDefault(markdown)
 
+    fun htmlFor(title: String, markdown: String): String = buildHtml(title, markdown)
+
     private fun buildHtml(title: String, markdown: String): String {
         val body = markdownToHtml(markdown)
         return """<!DOCTYPE html>
@@ -274,6 +280,47 @@ blockquote{border-left:3px solid #3b5bdb;margin:0;padding-left:14px;color:#666}
 img{max-width:100%}
 table{border-collapse:collapse}td,th{border:1px solid #ddd;padding:6px 10px}
 </style></head><body>$body</body></html>"""
+    }
+
+    suspend fun createBackupZip(): File = withContext(Dispatchers.IO) {
+        val dir = File(context.getExternalFilesDir(null), "backup").apply { mkdirs() }
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())
+        val out = File(dir, "inkly-backup-$stamp.zip")
+        java.util.zip.ZipOutputStream(out.outputStream().buffered()).use { zos ->
+            fun addDir(root: File, prefix: String) {
+                root.walkTopDown().filter { it.isFile && !it.relativeTo(root).invariantSeparatorsPath.startsWith(".trash") }.forEach { f ->
+                    val rel = f.relativeTo(root).invariantSeparatorsPath
+                    zos.putNextEntry(java.util.zip.ZipEntry("$prefix/$rel"))
+                    f.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+            addDir(notesDir, "notes")
+            addDir(attachDir, "attachments")
+        }
+        out
+    }
+
+    suspend fun restoreBackup(uri: android.net.Uri): Int = withContext(Dispatchers.IO) {
+        var count = 0
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            java.util.zip.ZipInputStream(input.buffered()).use { zis ->
+                var e = zis.nextEntry
+                while (e != null) {
+                    val name = e.name
+                    if (!name.contains("..") && (name.startsWith("notes/") || name.startsWith("attachments/"))) {
+                        val target = File(context.filesDir, name)
+                        target.parentFile?.mkdirs()
+                        target.outputStream().use { zis.copyTo(it) }
+                        count++
+                    }
+                    zis.closeEntry()
+                    e = zis.nextEntry
+                }
+            }
+        }
+        sync()
+        count
     }
 
     fun exportAllToDownloads(): File? {

@@ -17,10 +17,12 @@ import com.inkly.ui.theme.InklyTheme
 class MainActivity : ComponentActivity() {
 
     private val sharedText = mutableStateOf<String?>(null)
+    private val routeState = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleIntent(intent)
+        routeState.value = intent?.getStringExtra("route")
         setContent {
             val vm: AppViewModel = viewModel(factory = AppViewModel.factory(application))
             val themeMode by vm.themeMode.collectAsState()
@@ -36,7 +38,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             InklyTheme(dark = dark) {
-                InklyNav(vm)
+                InklyNav(vm, initialRoute = routeState.value ?: "notes")
             }
         }
     }
@@ -44,6 +46,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIntent(intent)
+        routeState.value = intent?.getStringExtra("route")
     }
 
     private fun handleIntent(intent: Intent?) {

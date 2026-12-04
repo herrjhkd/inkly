@@ -1,6 +1,9 @@
 package com.inkly.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -31,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -49,6 +53,8 @@ fun SettingsScreen(vm: AppViewModel) {
     val tags by vm.tags.collectAsState()
     val themeMode by vm.themeMode.collectAsState()
     val sortMode by vm.sortMode.collectAsState()
+    val fontSize by vm.fontSize.collectAsState()
+    val lineHeight by vm.lineHeight.collectAsState()
     val ctx = LocalContext.current
     val crypto = (ctx.applicationContext as InklyApp).crypto
     var showPwd by remember { mutableStateOf(false) }
@@ -61,6 +67,15 @@ fun SettingsScreen(vm: AppViewModel) {
     var showTrash by remember { mutableStateOf(false) }
     var orphans by remember { mutableStateOf<List<String>>(emptyList()) }
     var showOrphans by remember { mutableStateOf(false) }
+    var backupFile by remember { mutableStateOf<java.io.File?>(null) }
+    val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val n = runCatching { vm.restoreBackup(uri) }.getOrDefault(0)
+                Toast.makeText(ctx, "已恢复 $n 个文件", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     var tagNew by remember { mutableStateOf("") }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -87,6 +102,19 @@ fun SettingsScreen(vm: AppViewModel) {
                             label = { Text(label) }
                         )
                     }
+                }
+                Spacer(Modifier.height(16.dp))
+                Text("字号与行距", fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("字号 ${fontSize}sp", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = { vm.setFontSize(fontSize - 1) }) { Text("A-") }
+                    TextButton(onClick = { vm.setFontSize(fontSize + 1) }) { Text("A+") }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("行距 ${lineHeight}sp", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = { vm.setLineHeight(lineHeight - 2) }) { Text("窄") }
+                    TextButton(onClick = { vm.setLineHeight(lineHeight + 2) }) { Text("宽") }
                 }
                 Spacer(Modifier.height(16.dp))
                 Text("排序", fontWeight = FontWeight.SemiBold)
@@ -142,6 +170,44 @@ fun SettingsScreen(vm: AppViewModel) {
             }
         }
 
+        Spacer(Modifier.height(14.dp))
+        Surface(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Text("备份与恢复", fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                Row {
+                    TextButton(onClick = {
+                        scope.launch {
+                            val f = runCatching { vm.createBackup() }.getOrNull()
+                            if (f != null) {
+                                backupFile = f
+                                Toast.makeText(ctx, "已导出到 ${f.absolutePath}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }) { Text("导出备份") }
+                    TextButton(onClick = {
+                        scope.launch {
+                            val f = backupFile ?: runCatching { vm.createBackup() }.getOrNull()
+                            if (f != null) {
+                                backupFile = f
+                                val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
+                                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                    type = "application/zip"
+                                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                ctx.startActivity(android.content.Intent.createChooser(intent, "分享备份"))
+                            }
+                        }
+                    }) { Text("分享备份") }
+                    TextButton(onClick = { restoreLauncher.launch(arrayOf("application/zip")) }) { Text("恢复") }
+                }
+            }
+        }
         Spacer(Modifier.height(14.dp))
         Surface(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp),

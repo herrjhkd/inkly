@@ -21,6 +21,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import java.time.LocalDate
+import java.time.ZoneId
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -34,6 +36,9 @@ fun SearchScreen(vm: AppViewModel, onOpen: (NoteIndex) -> Unit) {
     val all by vm.allNotes.collectAsState()
     var q by remember { mutableStateOf("") }
     var propFilter by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var dateFilter by remember { mutableStateOf(0) }
+    var folderFilter by remember { mutableStateOf("") }
+    val folders by vm.folders.collectAsState()
     val allProps = all.flatMap { it.properties.split(";") }.filter { it.isNotBlank() }.distinct().sorted()
     val results = if (q.isBlank()) emptyList() else all.filter { n ->
         (n.title.contains(q, true) || n.content.contains(q, true)) &&
@@ -60,6 +65,39 @@ fun SearchScreen(vm: AppViewModel, onOpen: (NoteIndex) -> Unit) {
                 Text("输入关键词开始搜索", color = Muted)
             }
         } else {
+            androidx.compose.foundation.lazy.LazyRow(
+                androidx.compose.ui.Modifier.padding(horizontal = 14.dp),
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+            ) {
+                items(listOf(0 to "全部", 1 to "今天", 2 to "7天", 3 to "30天")) { (v, label) ->
+                    androidx.compose.material3.FilterChip(
+                        selected = dateFilter == v,
+                        onClick = { dateFilter = v },
+                        label = { Text(label) }
+                    )
+                }
+            }
+            if (folders.isNotEmpty()) {
+                androidx.compose.foundation.lazy.LazyRow(
+                    androidx.compose.ui.Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                ) {
+                    item {
+                        androidx.compose.material3.FilterChip(
+                            selected = folderFilter.isBlank(),
+                            onClick = { folderFilter = "" },
+                            label = { Text("所有文件夹") }
+                        )
+                    }
+                    items(folders) { f ->
+                        androidx.compose.material3.FilterChip(
+                            selected = folderFilter == f,
+                            onClick = { folderFilter = if (folderFilter == f) "" else f },
+                            label = { Text(f) }
+                        )
+                    }
+                }
+            }
             if (allProps.isNotEmpty()) {
                 androidx.compose.foundation.lazy.LazyRow(
                     androidx.compose.ui.Modifier.padding(horizontal = 14.dp, vertical = 4.dp),

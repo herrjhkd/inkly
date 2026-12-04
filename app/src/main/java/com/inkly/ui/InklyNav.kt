@@ -61,7 +61,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun InklyNav(vm: AppViewModel) {
+fun InklyNav(vm: AppViewModel, initialRoute: String = "notes") {
     val nav = rememberNavController()
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -198,7 +198,8 @@ fun InklyNav(vm: AppViewModel) {
                 }
             }
         ) { pad ->
-            NavHost(nav, startDestination = "notes", modifier = Modifier.padding(pad)) {
+            val start = if (initialRoute in listOf("notes", "journal", "search", "settings")) initialRoute else "notes"
+            NavHost(nav, startDestination = start, modifier = Modifier.padding(pad)) {
                 composable("notes") {
                     NotesScreen(
                         vm = vm,

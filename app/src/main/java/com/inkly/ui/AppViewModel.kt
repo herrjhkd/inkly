@@ -24,9 +24,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     val themeMode = MutableStateFlow(prefs.themeMode)
     val sortMode = MutableStateFlow(prefs.sortMode)
+    val fontSize = MutableStateFlow(prefs.fontSize)
+    val lineHeight = MutableStateFlow(prefs.lineHeight)
 
     fun setThemeMode(v: Int) { prefs.themeMode = v; themeMode.value = v }
     fun setSortMode(v: Int) { prefs.sortMode = v; sortMode.value = v }
+    fun setFontSize(v: Int) { prefs.fontSize = v; fontSize.value = v }
+    fun setLineHeight(v: Int) { prefs.lineHeight = v; lineHeight.value = v }
 
     val allNotes: StateFlow<List<NoteIndex>> = repo.dao.observeAll()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -124,6 +128,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteAttachment(name: String) = viewModelScope.launch { repo.deleteAttachment(name) }
 
     suspend fun exportHtml(title: String, markdown: String) = repo.exportHtml(title, markdown)
+
+    suspend fun createBackup(): java.io.File = repo.createBackupZip()
+
+    suspend fun restoreBackup(uri: android.net.Uri): Int = repo.restoreBackup(uri)
 
     fun renameTag(old: String, new: String) = viewModelScope.launch {
         allNotes.value.filter { it.tagList.contains(old) }.forEach { n ->

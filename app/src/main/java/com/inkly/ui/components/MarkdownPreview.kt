@@ -72,6 +72,7 @@ fun MarkdownPreview(
     markdown: String,
     modifier: Modifier = Modifier,
     knownTitles: Set<String> = emptySet(),
+    fontSize: Float = 16f,
     onOpenNote: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -89,13 +90,14 @@ fun MarkdownPreview(
         factory = { ctx ->
             TextView(ctx).apply {
                 setTextColor(textColor)
-                textSize = 16f
+                textSize = fontSize
                 setLineSpacing(0f, 1.35f)
                 setTextIsSelectable(true)
             }
         },
         update = { tv ->
             tv.setTextColor(textColor)
+            tv.textSize = fontSize
             val spanned = markwon.toMarkdown(preprocessWikiLinks(markdown))
             if (knownTitles.isNotEmpty() && spanned is Spannable) {
                 spanned.getSpans(0, spanned.length, URLSpan::class.java).forEach { span ->

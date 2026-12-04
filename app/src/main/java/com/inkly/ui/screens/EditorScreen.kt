@@ -115,6 +115,8 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
     val crypto = (ctx.applicationContext as InklyApp).crypto
     val all by vm.allNotes.collectAsState()
     val allTags by vm.tags.collectAsState()
+    val fs by vm.fontSize.collectAsState()
+    val lh by vm.lineHeight.collectAsState()
     val note: NoteIndex? = all.firstOrNull { it.path == path }
 
     var title by remember(path) { mutableStateOf("") }
@@ -283,6 +285,17 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
         completion = null
     }
 
+    LaunchedEffect(body.text, title, tagsText) {
+        if (!loaded || note == null) return@LaunchedEffect
+        kotlinx.coroutines.delay(2500)
+        val tags = tagsText.split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }
+        if (note.encrypted) {
+            unlockedKey?.let { key -> vm.saveEncrypted(note, crypto.encrypt(key, body.text)) }
+        } else {
+            vm.saveNote(note, title, body.text, tags)
+        }
+    }
+
     BackHandler { saveAndExit() }
 
     val knownTitles = remember(all) { all.map { it.title }.toSet() }
@@ -360,6 +373,25 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
                     menuOpen = false
                     moveTarget = note?.folder ?: ""
                     showMove = true
+                })
+                DropdownMenuItem(text = { Text("导出 PDF") }, onClick = {
+                    menuOpen = false
+                    runCatching {
+                        val repo = (ctx.applicationContext as InklyApp).repository
+                        val safeTitle = title.ifBlank { "未命名" }
+                        val html = repo.htmlFor(safeTitle, body.text)
+                        val web = android.webkit.WebView(ctx).apply {
+                            settings.javaScriptEnabled = false
+                            webViewClient = object : android.webkit.WebViewClient() {
+                                override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                                    val pm = ctx.getSystemService(android.content.Context.PRINT_SERVICE) as android.print.PrintManager
+                                    pm.print(safeTitle, view!!.createPrintDocumentAdapter(safeTitle), null)
+                                }
+                            }
+                            loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+                        }
+                        web.tag
+                    }
                 })
                 DropdownMenuItem(text = { Text("导出 HTML") }, onClick = {
                     menuOpen = false
@@ -507,6 +539,7 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
                     body.text,
                     Modifier.fillMaxWidth(),
                     knownTitles = knownTitles,
+                    fontSize = fs.toFloat(),
                     onOpenNote = { linkTitle ->
                         val target = vm.allNotes.value.firstOrNull { it.title == linkTitle }
                         if (target != null) {
@@ -557,7 +590,7 @@ fun EditorScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpenNote:
                     completion = detectCompletion(nv.text, nv.selection.start)
                 },
                 modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
-                textStyle = TextStyle(fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface, lineHeight = 25.sp),
+                textStyle = TextStyle(fontSize = fs.sp, color = MaterialTheme.colorScheme.onSurface, lineHeight = lh.sp),
                 visualTransformation = styler,
                 decorationBox = { inner ->
                     if (body.text.isEmpty()) Text("开始写点什么… 支持 Markdown", color = Muted, fontSize = 16.sp)
